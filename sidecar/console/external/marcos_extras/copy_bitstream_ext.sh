@@ -1,64 +1,148 @@
 
 #!/bin/bash
+# Vlad Negnevitsky, October 2020
 # Modified to support custom bitstream filenames
-# Uploads and programs a custom MaRCoS FPGA bitstream.
+# Modified to prompt for IP address in terminal
 
-if [[ "$#" -lt 2 || "$#" -gt 3 || ( "$2" != "rp-125" && "$2" != "rp-122" ) ]]; then
-    echo "Usage: ./copy_bitstream_ext.sh IP DEVICE [BITSTREAM]"
-    echo "IP: the IP address of your SDRLab/Red Pitaya"
+set -o pipefail
+
+# --------------------------------------------------
+# Check arguments
+# --------------------------------------------------
+
+if [[ "$#" -lt 1 || "$#" -gt 2 || \
+      ( "$1" != "rp-125" && "$1" != "rp-122" ) ]]; then
+
+    echo "Usage: ./copy_bitstream_ext.sh DEVICE [BITSTREAM]"
     echo "DEVICE: rp-122 or rp-125"
     echo "BITSTREAM: optional custom .bit filename"
-    echo ""
+    echo
     echo "Example:"
-    echo "  ./copy_bitstream_ext.sh 192.168.1.163 rp-122"
-    echo "  ./copy_bitstream_ext.sh 192.168.1.163 rp-122 marcos_fpga_ext2.bit"
+    echo "   ./copy_bitstream_ext.sh rp-122"
+    echo "   ./copy_bitstream_ext.sh rp-122 marcos_fpga_ext2.bit"
     exit 1
 fi
 
-IP="$1"
-DEVICE="$2"
-BITSTREAM="${3:-marcos_fpga_$DEVICE.bit}"
+DEVICE="$1"
+BITSTREAM="${2:-marcos_fpga_${DEVICE}.bit}"
 
-# Check bitstream exists
+# --------------------------------------------------
+# Ask for IP address
+# --------------------------------------------------
+
+echo
+read -r -p "Enter Red Pitaya IP address: " IP
+
+if [[ ! "$IP" =~ ^[0-9a-fA-F:.]+$ ]]; then
+    echo "ERROR: Invalid IP address."
+    exit 1
+fi
+
+echo
+echo "=========================================="
+echo "Red Pitaya: $IP"
+echo "Device:     $DEVICE"
+echo "Bitstream:  $BITSTREAM"
+echo "=========================================="
+
+# --------------------------------------------------
+# Check local files
+# --------------------------------------------------
+
+if [[ ! -f "readme.org" ]]; then
+    echo "ERROR: readme.org not found."
+    exit 1
+fi
+
 if [[ ! -f "$BITSTREAM" ]]; then
     echo "ERROR: Bitstream not found: $BITSTREAM"
     exit 1
 fi
 
-echo "Copying FPGA bitstream: $BITSTREAM"
+# --------------------------------------------------
+# SSH configuration
+# --------------------------------------------------
 
-# Check SSH connectivity
-echo "Checking SSH connection to $IP..."
+SSH=(ssh -o ConnectTimeout=3 -o ConnectionAttempts=1)
+SCP=(scp -o ConnectTimeout=3 -o ConnectionAttempts=1)
 
-if ! ssh root@"$IP" "echo Connected"; then
-    echo "ERROR: Cannot connect to Red Pitaya at $IP"
+# --------------------------------------------------
+# Check SSH connection quickly
+# --------------------------------------------------
+
+echo
+echo "Checking connection to $IP..."
+
+if ! "${SSH[@]}" "root@$IP" "echo Connected" >/dev/null 2>&1; then
+    echo
+    echo "ERROR: Cannot connect to Red Pitaya at $IP."
+    echo "Check that the board is powered on and reachable."
     exit 1
 fi
 
-# Use legacy SCP protocol for compatibility with older Red Pitaya systems
-scp_="scp -O"
+echo "Connection successful!"
 
-# Determine Red Pitaya Linux image
-rp_uname=$(ssh root@"$IP" "uname -n") || exit 1
+# --------------------------------------------------
+# Decide which SCP command to use
+# --------------------------------------------------
+
+echo
+echo "Checking SCP compatibility..."
+
+if ! "${SCP[@]}" readme.org "root@$IP:/tmp/readme.org" \
+    >/dev/null 2>&1; then
+
+    echo "Using legacy SCP mode..."
+    SCP=(scp -O -o ConnectTimeout=3 -o ConnectionAttempts=1)
+else
+    echo "Using standard SCP mode..."
+fi
+
+# Check SCP works
+if ! "${SCP[@]}" readme.org "root@$IP:/tmp/readme.org" \
+    >/dev/null 2>&1; then
+
+    echo "ERROR: SCP command does not work."
+    exit 1
+fi
+
+# --------------------------------------------------
+# Identify Red Pitaya Linux image
+# --------------------------------------------------
+
+echo
+echo "Identifying Red Pitaya Linux image..."
+
+rp_uname=$("${SSH[@]}" "root@$IP" "uname -n") || {
+    echo "ERROR: Could not identify Red Pitaya image."
+    exit 1
+}
+
+# --------------------------------------------------
+# OCRA LINUX
+# --------------------------------------------------
 
 if [[ "$rp_uname" == "redpitaya" ]]; then
 
+    echo
     echo "Writing bitstream to FPGA, Ocra Linux image"
 
-    DTBO="${BITSTREAM%.bit}.dtbo"
-
-    if [[ ! -f "$DTBO" ]]; then
-        echo "ERROR: Device tree overlay not found: $DTBO"
+    if [[ ! -f "${BITSTREAM%.bit}.dtbo" ]]; then
+        echo "ERROR: Device tree overlay not found:"
+        echo "${BITSTREAM%.bit}.dtbo"
         exit 1
     fi
 
-    $scp_ "$BITSTREAM" root@"$IP":/lib/firmware/marcos_fpga.bit.bin || exit 1
-    $scp_ "$DTBO" root@"$IP":/lib/firmware/marcos_fpga.dtbo || exit 1
+    "${SCP[@]}" "$BITSTREAM" \
+        "root@$IP:/lib/firmware/marcos_fpga.bit.bin" || exit 1
 
-    echo "Applying FPGA overlay..."
-    echo "(you should see a blue light appear) ..."
+    "${SCP[@]}" "${BITSTREAM%.bit}.dtbo" \
+        "root@$IP:/lib/firmware/marcos_fpga.dtbo" || exit 1
 
-    ssh root@"$IP" <<EOF
+    echo
+    echo "(You should see a blue light appear)..."
+
+    "${SSH[@]}" "root@$IP" <<'EOF'
 #!/bin/bash
 
 if [ -d /sys/kernel/config/device-tree/overlays/full ]; then
@@ -71,18 +155,35 @@ mkdir /sys/kernel/config/device-tree/overlays/full
 echo -n "marcos_fpga.dtbo" > /sys/kernel/config/device-tree/overlays/full/path
 EOF
 
+# --------------------------------------------------
+# STANDARD RED PITAYA LINUX
+# --------------------------------------------------
+
 else
 
+    echo
     echo "Writing bitstream to FPGA, standard Red Pitaya Linux image"
-    echo "(you should see a blue light appear) ..."
+    echo "(You should see a blue light appear)..."
 
-    $scp_ "$BITSTREAM" root@"$IP":/tmp/marcos_fpga.bit || exit 1
+    "${SCP[@]}" "$BITSTREAM" \
+        "root@$IP:/tmp/marcos_fpga.bit" || exit 1
 
-    ssh root@"$IP" <<EOF
+    "${SSH[@]}" "root@$IP" <<'EOF'
 cat /tmp/marcos_fpga.bit > /dev/xdevcfg
 rm /tmp/marcos_fpga.bit
 EOF
 
 fi
 
-echo "FPGA bitstream upload/programming command completed."
+echo
+echo "=========================================="
+echo "       BITSTREAM UPLOAD COMPLETE"
+echo "=========================================="
+echo "Red Pitaya: $IP"
+echo "Bitstream:  $BITSTREAM"
+
+echo
+echo "Connecting to Red Pitaya..."
+echo
+
+ssh -o ConnectTimeout=3 -o ConnectionAttempts=1 "root@$IP"
