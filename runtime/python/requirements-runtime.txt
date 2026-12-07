@@ -1,0 +1,18 @@
+# Runtime-only Python dependencies for the Adelpha supervisor sidecar.
+# DTAM (numpy 2.x stack) is installed from dtam/pyproject.toml when present.
+# Sequence modules use vendored console/pypulseq. PyQt5 is stubbed at runtime.
+
+fastapi>=0.115.0
+httpx>=0.28.1
+pydantic>=2.2
+pydicom>=1.2.2
+uvicorn[standard]>=0.32.0
+websockets>=12.0
+pyyaml>=6.0
+numpy>=2.2.6
+matplotlib>=3.8
+scipy>=1.11
+Pillow>=10
+msgpack>=1.0
+paramiko>=3.4
+pulp>=2.7

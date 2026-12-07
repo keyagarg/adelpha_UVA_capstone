@@ -1,0 +1,280 @@
+name: Desktop installers
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+    branches:
+      - tauri_packaging
+  pull_request:
+    paths:
+      - "src-tauri/**"
+      - "runtime/python/**"
+      - "sidecar/**"
+      - "src/**"
+      - "package.json"
+      - "packaging/**"
+      - ".github/workflows/desktop.yml"
+
+concurrency:
+  group: desktop-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sidecar-and-installer:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            rust_target: aarch64-apple-darwin
+            artifact: macos-arm64
+          - os: macos-15-intel
+            rust_target: x86_64-apple-darwin
+            artifact: macos-x64
+          - os: windows-latest
+            rust_target: x86_64-pc-windows-msvc
+            artifact: windows-x64
+          - os: ubuntu-22.04
+            rust_target: x86_64-unknown-linux-gnu
+            artifact: linux-x64
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Linux WebKit/GTK
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev libfuse2
+
+      - name: Install JS dependencies
+        run: npm ci
+
+      - name: Supervisor unit tests
+        run: |
+          python -m pip install -e "./runtime/python[dev]"
+          python -m pytest -c runtime/python/pyproject.toml runtime/python/tests -q
+
+      - name: Build Python sidecar
+        run: python runtime/python/build_sidecar.py
+
+      - name: Smoke sidecar handshake
+        run: python runtime/python/smoke_sidecar.py
+
+      - name: Build Tauri installer (unsigned unless secrets exist)
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          NO_STRIP: "true"
+        run: |
+          tauri_build() {
+            if [ -n "${TAURI_SIGNING_PRIVATE_KEY}" ]; then
+              CI=true npx tauri build --target "${{ matrix.rust_target }}" "$@"
+            else
+              echo "No TAURI_SIGNING_PRIVATE_KEY; skipping updater signatures."
+              CI=true npx tauri build --target "${{ matrix.rust_target }}" \
+                --config '{"bundle":{"createUpdaterArtifacts":false}}' "$@"
+            fi
+          }
+
+          set +e
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            # .deb is the download.md Linux installer. AppImage is optional
+            # (in-app updater). linuxdeploy often dies on FUSE or strip
+            # (.relr.dyn); NO_STRIP / APPIMAGE_EXTRACT_AND_RUN mitigate that.
+            echo "Building Linux .deb."
+            tauri_build --bundles deb
+            deb_status=$?
+            echo "Building Linux AppImage."
+            tauri_build --bundles appimage --verbose
+            appimage_status=$?
+            status=$deb_status
+            if [ "$appimage_status" -ne 0 ]; then
+              echo "AppImage linuxdeploy failed (status=$appimage_status); keeping .deb if present."
+            fi
+          else
+            tauri_build
+            status=$?
+          fi
+          set -e
+
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            dmg="$(find src-tauri/target -path "*/bundle/dmg/*.dmg" -type f 2>/dev/null | head -n 1 || true)"
+            app="$(find src-tauri/target -path "*/bundle/macos/Adelpha.app" -type d 2>/dev/null | head -n 1 || true)"
+            if [ -z "$dmg" ]; then
+              if [ -z "$app" ]; then
+                echo "Codesign/bundle failed with no .app (status=$status); retrying unsigned."
+                unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID APPLE_SIGNING_IDENTITY
+                tauri_build --bundles app
+              fi
+              echo "Wrapping .app with hdiutil."
+              bash packaging/macos/make_dmg.sh
+            fi
+            bash packaging/updater/make_macos_updater_artifact.sh
+            if [ -n "${TAURI_SIGNING_PRIVATE_KEY}" ]; then
+              sig="$(find src-tauri/target -type f -name "*.app.tar.gz.sig" 2>/dev/null | head -n 1 || true)"
+              if [ -z "$sig" ]; then
+                echo "error: macOS updater .app.tar.gz.sig was not created."
+                find src-tauri/target -path "*/bundle/macos/*" -print | head -n 40 || true
+                exit 1
+              fi
+              echo "Updater signature: $sig"
+            fi
+          fi
+
+          installer="$(find src-tauri/target -type f \( \
+            -path "*/bundle/dmg/*.dmg" -o \
+            -path "*/bundle/nsis/*.exe" -o \
+            -path "*/bundle/msi/*.msi" -o \
+            -path "*/bundle/deb/*.deb" -o \
+            -path "*/bundle/appimage/*.AppImage" \
+          \) 2>/dev/null | head -n 1 || true)"
+          if [ -z "$installer" ]; then
+            echo "No installer in src-tauri/target/**/bundle (tauri status=$status)."
+            find src-tauri/target -path "*/release/bundle" -type d -print || true
+            find src-tauri/target -path "*/bundle/*" \( \
+              -name "*.dmg" -o -name "*.exe" -o -name "*.msi" -o \
+              -name "*.deb" -o -name "*.AppImage" \
+            \) -print || true
+            exit 1
+          fi
+          echo "Installer present: $installer"
+
+      - name: Collect artifacts
+        run: |
+          mkdir -p artifacts
+          find src-tauri/target -type f \( \
+            -path "*/bundle/dmg/*.dmg" -o \
+            -path "*/bundle/nsis/*.exe" -o \
+            -path "*/bundle/msi/*.msi" -o \
+            -path "*/bundle/deb/*.deb" -o \
+            -path "*/bundle/appimage/*.AppImage" \
+          \) -exec cp {} artifacts/ \;
+
+          copy_updater() {
+            local dest="$1"
+            local pattern="$2"
+            local found
+            found="$(find src-tauri/target -type f -name "$pattern" 2>/dev/null | head -n 1 || true)"
+            if [ -n "$found" ]; then
+              cp "$found" "artifacts/$dest"
+            fi
+          }
+          case "${{ matrix.artifact }}" in
+            macos-arm64)
+              copy_updater "Adelpha-darwin-aarch64.app.tar.gz" "*.app.tar.gz"
+              copy_updater "Adelpha-darwin-aarch64.app.tar.gz.sig" "*.app.tar.gz.sig"
+              ;;
+            macos-x64)
+              copy_updater "Adelpha-darwin-x86_64.app.tar.gz" "*.app.tar.gz"
+              copy_updater "Adelpha-darwin-x86_64.app.tar.gz.sig" "*.app.tar.gz.sig"
+              ;;
+            windows-x64)
+              copy_updater "Adelpha-windows-x86_64-setup.exe" "*setup.exe"
+              copy_updater "Adelpha-windows-x86_64-setup.exe.sig" "*setup.exe.sig"
+              ;;
+            linux-x64)
+              copy_updater "Adelpha-linux-x86_64.AppImage" "*.AppImage"
+              copy_updater "Adelpha-linux-x86_64.AppImage.sig" "*.AppImage.sig"
+              ;;
+          esac
+
+          python3 - <<'PY'
+          import hashlib
+          from pathlib import Path
+          root = Path("artifacts")
+          files = sorted(p for p in root.iterdir() if p.is_file() and not p.name.startswith("SHA256SUMS"))
+          if not files:
+              raise SystemExit("artifacts/ is empty")
+          lines = []
+          for path in files:
+              digest = hashlib.sha256(path.read_bytes()).hexdigest()
+              lines.append(f"{digest}  {path.name}")
+              print(f"{digest}  {path.name}")
+          (root / "SHA256SUMS-${{ matrix.artifact }}").write_text("\n".join(lines) + "\n", encoding="utf-8")
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: adelpha-${{ matrix.artifact }}-${{ github.sha }}
+          path: artifacts/
+          if-no-files-found: error
+
+  publish-release:
+    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.sidecar-and-installer.result != 'cancelled'
+    needs: sidecar-and-installer
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist-artifacts
+          merge-multiple: true
+          pattern: adelpha-*
+
+      - name: Require at least one installer
+        run: |
+          count="$(find dist-artifacts -type f \( -name "*.dmg" -o -name "*.exe" -o -name "*.msi" -o -name "*.deb" -o -name "*.AppImage" \) | wc -l | tr -d ' ')"
+          echo "Installer files: $count"
+          find dist-artifacts -type f -print | sort
+          test "$count" -gt 0
+
+      - name: Combine checksums
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          root = Path("dist-artifacts")
+          lines = []
+          for path in sorted(root.glob("SHA256SUMS-*")):
+              lines.extend(path.read_text(encoding="utf-8").splitlines())
+          if lines:
+              (root / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="utf-8")
+              print(f"wrote SHA256SUMS with {len(lines)} entries")
+          PY
+
+      - name: Assemble latest.json
+        run: |
+          python3 packaging/updater/assemble_latest_json.py \
+            --dir dist-artifacts \
+            --tag "${{ github.ref_name }}" \
+            --repo "${{ github.repository }}" \
+            --version "${{ github.ref_name }}" \
+            --notes "Adelpha ${{ github.ref_name }}" \
+            --out dist-artifacts/latest.json
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view "${{ github.ref_name }}" >/dev/null 2>&1 \
+            || gh release create "${{ github.ref_name }}" --title "Adelpha ${{ github.ref_name }}" --generate-notes
+          gh release upload "${{ github.ref_name }}" dist-artifacts/* --clobber
