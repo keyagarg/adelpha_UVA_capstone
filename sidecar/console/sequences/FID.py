@@ -111,6 +111,9 @@ class SequenceFID(PulseqSequence, registry_key=Path(__file__).stem):
         log.info("Running sequence " + self.get_name())
         ipc_comm.send_status(f"Preparing scan...")
 
+        # MARCOS_BOARDS, plus the receivers marked EMI when Settings > Record EMI during
+        # scans is on; those record the same ADC windows as the MRI receivers.
+        boards = cfg.MARCOS_SCAN_BOARDS
         rxd, rx_t = run_pulseq(
             seq_file=self.seq_file_path,
             rf_center=scan_task.adjustment.rf.larmor_frequency,
@@ -127,7 +130,7 @@ class SequenceFID(PulseqSequence, registry_key=Path(__file__).stem):
             gui_test=False,
             case_path=self.get_working_folder(),
             raw_filename="raw",
-            boards=cfg.MARCOS_BOARDS,
+            boards=boards,
         )
 
         # MultiExperiment returns {board_id: {"rx0": array, "rx1": array}}
@@ -137,9 +140,16 @@ class SequenceFID(PulseqSequence, registry_key=Path(__file__).stem):
                        for data in channels.values()):
                 log.info("No raw data (hardware simulation or empty acquisition)")
                 return True
+            emi_receivers = {
+                (board_id, f"rx{channel}")
+                for board_id, settings in (boards or {}).items()
+                for channel in settings.get("emi_channels", ())
+            }
             first_channel = True
             for board_id, channels in rxd.items():
                 for channel, data in channels.items():
+                    if (board_id, channel) in emi_receivers:
+                        continue  # plotted below, apart from the MRI signal
                     data = np.asarray(data)
                     if data.ndim != 1 or data.size == 0:
                         raise ValueError(f"Invalid or empty data for board {board_id}/{channel}")
@@ -170,7 +180,11 @@ class SequenceFID(PulseqSequence, registry_key=Path(__file__).stem):
                         result.file_path = file_path
                         scan_task.results.append(result)
                     first_channel = False
-            # run_pulseq(save_np=True) already saved each board/channel raw array.
+            for board_id, channel in sorted(emi_receivers):
+                self._plot_emi_receiver(board_id, channel, rxd.get(board_id, {}).get(channel), scan_task)
+            # run_pulseq(save_np=True) already saved each board/channel raw array, and
+            # rawdata/raw_channels.json says which file is MRI or EMI and when the
+            # samples were taken.
             log.info("Done running sequence " + self.get_name())
             return True
 
@@ -260,6 +274,35 @@ class SequenceFID(PulseqSequence, registry_key=Path(__file__).stem):
 
         log.info("Done running sequence " + self.get_name())
         return True
+
+    def _plot_emi_receiver(self, board_id, channel, data, scan_task) -> None:
+        """Plots of one EMI receiver recorded during the scan, kept apart from the MRI signal.
+
+        Its samples come from the same ADC windows as the MRI signal; they are plotted as
+        recorded, without NSA averaging.
+        """
+        label = f"Board {board_id} {channel.upper()}"
+        data = np.asarray(data if data is not None else []).ravel()
+        if data.size == 0:
+            log.warning("EMI receiver %s returned no samples", label)
+            return
+        spectrum = np.fft.fftshift(np.fft.ifft(np.fft.fftshift(data)))
+        for kind, values in (("adc", np.abs(data)), ("fft", np.abs(spectrum))):
+            plt.clf()
+            plt.title(f"EMI {kind.upper()} - {label}")
+            plt.grid(True, color="#333")
+            plt.plot(values)
+            file_path = f"other/emi_{kind}_board{board_id}_{channel}.plot"
+            with open(Path(self.get_working_folder()) / file_path, "wb") as file:
+                pickle.dump(plt.gcf(), file)
+            result = ResultItem()
+            result.name = f"EMI {kind.upper()} {label}"
+            result.description = f"{kind.upper()} of EMI receiver {label}, recorded during the ADC windows"
+            result.type = "plot"
+            result.autoload_viewer = 0
+            result.primary = False
+            result.file_path = file_path
+            scan_task.results.append(result)
 
     def generate_pulseq(self) -> bool:
         output_file = self.seq_file_path

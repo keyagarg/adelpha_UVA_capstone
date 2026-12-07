@@ -32,7 +32,8 @@ RxRole = Literal["off", "mri", "emi"]
 class BoardParameters(BaseModel):
     ip: str = ""  # boards 1+; board 0 uses the Scanner IP
     port: int = 11111  # boards 1+; board 0 uses marcos_parameters.port
-    # "mri": recorded by scans; "emi": recorded by the EMI tool; "off": not recorded
+    # "mri": recorded by scans; "emi": recorded by the EMI tool, and by FID scans when
+    # marcos_parameters.record_emi_during_scans is on; "off": not recorded
     rx0: RxRole = "off"
     rx1: RxRole = "off"
     # Board 0 only: the TX outputs that play the RF pulse
@@ -58,6 +59,9 @@ class MarcosParameters(BaseModel):
     # attached, those first MaRCoS commands close the TCP socket (Broken pipe).
     initialize_gpa: bool = False
     boards: List[BoardParameters] = Field(default_factory=default_boards)
+    # FID also records the receivers marked EMI, during the same ADC windows as the
+    # MRI receivers, so their samples line up. Off: only the EMI tool records them.
+    record_emi_during_scans: bool = False
 
     @model_validator(mode="after")
     def _board0_transmits(self):

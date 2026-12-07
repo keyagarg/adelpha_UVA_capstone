@@ -1,4 +1,5 @@
 """Board settings from Settings > Imaging Console > MaRCoS boards, and how scans and EMI use them."""
+import json
 import os
 import sys
 
@@ -254,3 +255,109 @@ def test_multi_board_pulse_plays_on_both_tx_outputs_of_board0_only(fake_boards):
     assert {"tx0", "tx1"} <= set(board0.flodict)
     np.testing.assert_array_equal(board0.flodict["tx0"][1], board0.flodict["tx1"][1])
     assert not {"tx0", "tx1"} & set(board1.flodict)
+
+
+# --- EMI receivers recorded during FID's ADC windows ----------------------------
+
+def test_emi_is_not_recorded_during_scans_by_default():
+    assert MarcosParameters().record_emi_during_scans is False
+    saved = configCreator().model_dump(mode="json")
+    del saved["marcos_parameters"]["record_emi_during_scans"]
+    assert Config(**saved).marcos_parameters.record_emi_during_scans is False
+    result = layout(dict(rx0="mri", rx1="emi", tx0=True), dict(ip="169.254.93.61", rx0="emi"))
+    assert result["MARCOS_SCAN_BOARDS"] is None and result["MARCOS_BOARDS"] is None
+
+
+def test_recording_emi_during_scans_adds_the_emi_receivers_and_their_boards():
+    boards = [BoardParameters(rx0="mri", rx1="emi", tx0=True),
+              BoardParameters(ip="169.254.93.61", rx0="emi", rx1="emi")]
+    result = cfg.board_layout(boards, SCANNER, 11111, record_emi=True)
+    assert result["MARCOS_BOARDS"] is None  # scans that don't record EMI are unchanged
+    assert result["MARCOS_SCAN_BOARDS"] == {
+        0: dict(ip=SCANNER, port=11111, rx_channels=(0, 1), emi_channels=(1,)),
+        1: dict(ip="169.254.93.61", port=11111, rx_channels=(0, 1), emi_channels=(0, 1)),
+    }
+
+
+def test_recording_emi_during_scans_keeps_mri_followers():
+    boards = [BoardParameters(rx0="emi", tx0=True), BoardParameters(ip="169.254.93.61", rx0="mri")]
+    result = cfg.board_layout(boards, SCANNER, 11111, record_emi=True)
+    assert result["MARCOS_SCAN_BOARDS"] == {
+        0: dict(ip=SCANNER, port=11111, rx_channels=(0,), emi_channels=(0,)),
+        1: dict(ip="169.254.93.61", port=11111, rx_channels=(0,), emi_channels=()),
+    }
+
+
+def test_recording_emi_during_scans_needs_an_mri_receiver():
+    boards = [BoardParameters(rx0="emi", tx0=True)]
+    assert cfg.board_layout(boards, SCANNER, 11111, record_emi=True)["MARCOS_SCAN_BOARDS"] is None
+
+
+def test_rx_overlaps_tx():
+    gate = (np.array([0.0, 190.0, END]), np.array([1.0, 0.0, 0.0]))
+    assert scripts._rx_overlaps_tx([(190.0, 400.0)], gate) == []  # touching is fine
+    assert scripts._rx_overlaps_tx([(189.0, 400.0)], gate) == [((189.0, 400.0), (0.0, 190.0))]
+
+
+def test_emi_receivers_record_the_adc_windows_and_are_labeled(fake_boards, tmp_path):
+    from common.constants import mri4all_taskdata
+
+    fake_boards.setattr(cfg, "MARCOS_ALIGN_FOLLOWERS", False)
+    fake_boards.setattr(cfg, "MARCOS_RUN_TIMEOUT_S", 5)
+    (tmp_path / mri4all_taskdata.RAWDATA).mkdir()
+    boards = {0: dict(ip=SCANNER, port=11111, rx_channels=(0, 1), emi_channels=(1,))}
+    rxd, _ = scripts.run_pulseq("x.seq", rf_center=2.0, system=object(), hardware_simulation=False,
+                                boards=boards, save_np=True, case_path=str(tmp_path), raw_filename="raw")
+    assert set(rxd[0]) == {"rx0", "rx1"}
+    board0 = FakeExperiment.made[-1]
+    assert "emi_channels" not in board0.kwargs
+    # both receivers record the sequence's ADC window, at the same moments
+    for channel in ("rx0_en", "rx1_en"):
+        np.testing.assert_array_equal(board0.flodict[channel][0], [0.0, 200.0, 400.0, END])
+        np.testing.assert_array_equal(board0.flodict[channel][1], [0.0, 1.0, 0.0, 0.0])
+    manifest = json.loads((tmp_path / mri4all_taskdata.RAWDATA / "raw_channels.json").read_text())
+    assert manifest["rx_t_us"] == 3.125 and manifest["timeline"] == "board 0"
+    channels = {(c["board"], c["channel"]): c for c in manifest["channels"]}
+    assert channels[(0, "rx0")]["role"] == "mri" and channels[(0, "rx1")]["role"] == "emi"
+    for channel in channels.values():
+        assert channel["windows_us"] == [[200.0, 400.0]]
+        assert channel["expected_samples"] == channel["samples"] == 64
+    assert channels[(0, "rx1")]["file"] == "raw_board0_rx1.npy"
+
+
+def test_follower_emi_receivers_line_up_like_mri_ones(fake_boards):
+    fake_boards.setattr(cfg, "MARCOS_ALIGN_FOLLOWERS", True)
+    fake_boards.setattr(cfg, "MARCOS_TRIGGER", (10, 20000))
+    fake_boards.setattr(cfg, "MARCOS_RUN_TIMEOUT_S", 5)
+    boards = {0: dict(ip=SCANNER, port=11111, rx_channels=(0,)),
+              1: dict(ip="169.254.93.61", port=11111, rx_channels=(0, 1), emi_channels=(1,))}
+    rxd, _ = run(boards)
+    assert set(rxd[1]) == {"rx0", "rx1"}
+    board1 = FakeExperiment.made[-1]
+    for index in (0, 1):
+        np.testing.assert_array_equal(board1.flodict["rx1_en"][index], board1.flodict["rx0_en"][index])
+    times, values = board1.flodict["rx1_en"]
+    np.testing.assert_allclose(times[values == 1.0], [200.0 - (10 + 17.0)])  # moved onto board 0's timeline
+
+
+class OverlappingPsi(FakePsi):
+    """The TX gate stays on into the ADC window."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self._flo_dict["tx_gate"] = (np.array([0.0, 300.0, END]), np.array([1.0, 0.0, 0.0]))
+
+
+def test_emi_receivers_refuse_an_adc_window_during_tx(fake_boards):
+    fake_boards.setattr(scripts, "seq2flocra", OverlappingPsi)
+    with pytest.raises(ValueError, match="overlaps the TX gate"):
+        run({0: dict(ip=SCANNER, port=11111, rx_channels=(0, 1), emi_channels=(1,))})
+    # scans without EMI receivers are not checked, as before
+    fake_boards.setattr(cfg, "MARCOS_RUN_TIMEOUT_S", 5)
+    rxd, _ = run({0: dict(ip=SCANNER, port=11111, rx_channels=(0, 1))})
+    assert set(rxd[0]) == {"rx0", "rx1"}
+
+
+def test_emi_receivers_must_also_be_recorded(fake_boards):
+    with pytest.raises(ValueError, match="EMI receiver"):
+        run({0: dict(ip=SCANNER, port=11111, rx_channels=(0,), emi_channels=(1,))})

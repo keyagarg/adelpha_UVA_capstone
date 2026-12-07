@@ -213,6 +213,18 @@ export function ScannerHardwareSection({ compact = false }: { compact?: boolean 
                 {problem}
               </p>
             ))}
+            <SettingsRow
+              title="Record EMI during scans"
+              description="FID also records the receivers marked EMI, during the same ADC windows as the MRI receivers, so their samples line up. Its raw data gets one file per receiver and raw_channels.json, which says which file is MRI or EMI and when the samples were taken."
+            >
+              <Switch
+                label="Record EMI during scans"
+                checked={acq.marcos_parameters.record_emi_during_scans ?? false}
+                onChange={(on) =>
+                  queueAcq({ ...acq, marcos_parameters: { ...acq.marcos_parameters, record_emi_during_scans: on } })
+                }
+              />
+            </SettingsRow>
           </SettingsSection>
           {boards.map((board, index) => (
             <SettingsSection

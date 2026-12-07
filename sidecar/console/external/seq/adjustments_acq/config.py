@@ -29,6 +29,7 @@ DBG_FA_REF = 180
 # config_acq.json as marcos_parameters.boards. Board 0 is the controller and uses the
 # Scanner IP. The values below are rebuilt by update(); board_layout() describes them.
 MARCOS_BOARDS = None  # FID's boards, or None for the original single-board path
+MARCOS_SCAN_BOARDS = None  # the boards FID runs on: MARCOS_BOARDS, plus EMI receivers when recording EMI during scans
 MARCOS_BOARD_ADDRESSES = {}  # every board with an address: {id: dict(ip, port[, set_cic_shift])}
 MARCOS_RX_ROLES = {}  # {(board, channel): "mri" or "emi"}
 MARCOS_TX_CHANNELS = (0,)  # board 0 TX outputs that play the RF pulse
@@ -82,7 +83,7 @@ def _scanner_ip():
         return ""
 
 
-def board_layout(boards, scanner_ip, port):
+def board_layout(boards, scanner_ip, port, record_emi=False):
     """Turn the board settings into the values the console uses.
 
     ``boards`` is ``marcos_parameters.boards``; the list index is the board id.
@@ -92,6 +93,12 @@ def board_layout(boards, scanner_ip, port):
         with each board's MRI receivers. Board 0 is always included because it sends
         the trigger. None when the only MRI receiver is board 0 RX0, which keeps the
         original single-board path.
+    MARCOS_SCAN_BOARDS: the boards FID runs on. With ``record_emi`` (Settings > Record
+        EMI during scans), at least one receiver marked MRI and one marked EMI: the MRI
+        boards plus every board with a receiver marked EMI, ``{id: dict(ip, port,
+        rx_channels, emi_channels[, set_cic_shift])}``, where rx_channels holds both
+        kinds and emi_channels the EMI ones. EMI receivers record during the same ADC
+        windows as the MRI receivers. Otherwise the same as MARCOS_BOARDS.
     MARCOS_BOARD_ADDRESSES: every board with an address, for EMI and the board test.
     MARCOS_RX_ROLES: ``{(board, channel): "mri" or "emi"}``; receivers set to off are left out.
     MARCOS_TX_CHANNELS: board 0's TX outputs for the RF pulse.
@@ -128,8 +135,23 @@ def board_layout(boards, scanner_ip, port):
             board_id: {**addresses[board_id], "rx_channels": tuple(mri.get(board_id, ()))}
             for board_id in sorted({0, *mri})
         }
+    emi = {}
+    for (board_id, channel), role in sorted(roles.items()):
+        if role == "emi":
+            emi.setdefault(board_id, []).append(channel)
+    scan_boards = marcos_boards
+    if record_emi and emi and mri and 0 in addresses:
+        scan_boards = {}
+        for board_id in sorted({0, *mri, *emi}):
+            mri_channels, emi_channels = tuple(mri.get(board_id, ())), tuple(emi.get(board_id, ()))
+            scan_boards[board_id] = {
+                **addresses[board_id],
+                "rx_channels": tuple(sorted(mri_channels + emi_channels)),
+                "emi_channels": emi_channels,
+            }
     return dict(
         MARCOS_BOARDS=marcos_boards,
+        MARCOS_SCAN_BOARDS=scan_boards,
         MARCOS_BOARD_ADDRESSES=addresses,
         MARCOS_RX_ROLES=roles,
         MARCOS_TX_CHANNELS=tx_channels,
@@ -139,7 +161,12 @@ def board_layout(boards, scanner_ip, port):
 
 
 def _apply_board_layout(data):
-    layout = board_layout(data.marcos_parameters.boards, _scanner_ip(), data.marcos_parameters.port)
+    layout = board_layout(
+        data.marcos_parameters.boards,
+        _scanner_ip(),
+        data.marcos_parameters.port,
+        record_emi=bool(getattr(data.marcos_parameters, "record_emi_during_scans", False)),
+    )
     globals().update(layout)
 
 

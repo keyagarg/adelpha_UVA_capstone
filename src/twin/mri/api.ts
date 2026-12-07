@@ -998,6 +998,8 @@ export type AcqConfig = {
     gpa_fhdo_current_per_volt: number;
     flocra_pulseq_path: string;
     initialize_gpa?: boolean;
+    /** FID also records the receivers marked EMI, during its ADC windows. Absent from older consoles. */
+    record_emi_during_scans?: boolean;
     /** Absent from consoles older than the board settings. */
     boards?: MarcosBoard[];
   };

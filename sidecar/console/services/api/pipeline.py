@@ -180,11 +180,13 @@ def process_acquisition(scan_name: str) -> bool:
             from sequences.common.util import reading_json_parameter
 
             targets = [(marcos_cfg.ip_address, int(marcos_cfg.port))]
-            if scan_task.sequence == "FID" and cfg.MARCOS_BOARDS is not None:
+            # FID runs on MARCOS_SCAN_BOARDS: its MRI boards, plus the boards of EMI
+            # receivers when Settings > Record EMI during scans is on.
+            if scan_task.sequence == "FID" and cfg.MARCOS_SCAN_BOARDS is not None:
                 from external.seq.adjustments_acq.scripts import load_multi_experiment
 
-                targets = cfg.marcos_board_endpoints(cfg.MARCOS_BOARDS).values()
-                load_multi_experiment(cfg.MARCOS_BOARDS)
+                targets = cfg.marcos_board_endpoints(cfg.MARCOS_SCAN_BOARDS).values()
+                load_multi_experiment(cfg.MARCOS_SCAN_BOARDS)
             for ip, port in targets:
                 log.info("MaRCoS target %s:%s", ip, port)
                 probe = probe_scanner(ip, port=port)
@@ -196,7 +198,7 @@ def process_acquisition(scan_name: str) -> bool:
                         _move_to_fail(scan_name, mri4all_paths.DATA_ACQ)
                         return False
     except Exception as exc:
-        if scan_task.sequence == "FID" and cfg.MARCOS_BOARDS is not None:
+        if scan_task.sequence == "FID" and cfg.MARCOS_SCAN_BOARDS is not None:
             _set_error(f"MaRCoS board preflight failed: {exc}")
             _move_to_fail(scan_name, mri4all_paths.DATA_ACQ)
             return False

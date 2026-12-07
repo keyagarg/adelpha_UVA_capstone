@@ -6,6 +6,7 @@
 
 import sys
 import os
+import json
 import socket
 import threading
 from pathlib import Path
@@ -139,6 +140,67 @@ def _route_tx(events, tx_channels):
     for channel in tx_channels:
         routed[f"tx{channel}"] = (np.array(times, copy=True), np.array(values, copy=True))
     return routed
+
+
+def _windows_from_events(times, values, open_end=None):
+    """``[(start, end), ...]`` in microseconds while gate events ``(times, values)`` are on.
+
+    A gate still on after its last event ends at open_end, or is left out when that is None.
+    """
+    windows, opened = [], None
+    for time, value in zip(np.asarray(times, dtype=float), np.asarray(values)):
+        if value != 0 and opened is None:
+            opened = time
+        elif value == 0 and opened is not None:
+            windows.append((float(opened), float(time)))
+            opened = None
+    if opened is not None and open_end is not None:
+        windows.append((float(opened), float(open_end)))
+    return windows
+
+
+def _rx_overlaps_tx(rx_windows, tx_gate):
+    """``[(rx window, tx window), ...]`` where a receive window is open while board 0's TX gate is on."""
+    tx_windows = _windows_from_events(*tx_gate, open_end=np.inf)
+    return [(rx, tx) for rx in rx_windows for tx in tx_windows if rx[0] < tx[1] and tx[0] < rx[1]]
+
+
+def _window_samples(windows, rx_t):
+    return sum(int(round((end - start) / rx_t)) for start, end in windows)
+
+
+def _write_channel_manifest(path, rxd, raw_name, extension, rx_t, adc_windows, emi_receivers,
+                            board0_timeline):
+    """Write which raw file holds which receiver, its role, and when each sample was taken.
+
+    Every receiver records the sequence's ADC windows; its file holds their samples end
+    to end, and sample i of window k was taken at ``windows_us[k][0] + i * rx_t_us``.
+    """
+    channels = []
+    expected = _window_samples(adc_windows, rx_t)
+    for board_id, receivers in rxd.items():
+        for channel, data in receivers.items():
+            key = (board_id, int(channel[2:]))
+            received = int(np.asarray(data).size)
+            if received != expected:
+                log.warning("Board %s %s returned %s samples; its windows hold %s",
+                            board_id, channel.upper(), received, expected)
+            channels.append({
+                "board": board_id,
+                "channel": channel,
+                "role": "emi" if key in emi_receivers else "mri",
+                "file": f"{raw_name}_board{board_id}_{channel}{extension}",
+                "samples": received,
+                "expected_samples": expected,
+                "windows_us": [[round(start, 6), round(end, 6)] for start, end in adc_windows],
+            })
+    manifest = {
+        "rx_t_us": float(rx_t),
+        "timeline": "board 0" if board0_timeline else (
+            "each board's own: followers lag board 0 by the trigger delay plus their initial wait"),
+        "channels": channels,
+    }
+    Path(path).write_text(json.dumps(manifest, indent=2))
 
 
 def _sequence_length_s(board_instructions):
@@ -300,11 +362,18 @@ def run_pulseq(
     if boards is not None:
         endpoints = cfg.marcos_board_endpoints(boards)
         board_settings, board_instructions, selected = {}, {}, {}
+        # Receivers listed in a board's emi_channels record the same ADC windows as the
+        # MRI receivers; they are only labeled EMI in the raw data manifest.
+        emi_selected = {}
+        adc_windows = _windows_from_events(*instructions["rx0_en"])
         for board_id, settings in boards.items():
             options = dict(settings)
             selected[board_id] = normalize_rx_channels(
                 options.pop("rx_channels", (0,) if board_id == 0 else (0, 1))
             )
+            emi_selected[board_id] = normalize_rx_channels(options.pop("emi_channels", ()))
+            if not set(emi_selected[board_id]) <= set(selected[board_id]):
+                raise ValueError(f"Board {board_id}: every EMI receiver must also be in rx_channels")
             options["ip"], options["port"] = endpoints[board_id]
             options.setdefault("lo_freq", rf_center)
             if not np.allclose(options.get("rx_t", psi._rx_t), psi._rx_t):
@@ -323,6 +392,19 @@ def run_pulseq(
             board_instructions[board_id] = events
         if not any(selected.values()):
             raise ValueError("Select at least one receive channel")
+        emi_receivers = {(board_id, channel) for board_id, channels in emi_selected.items() for channel in channels}
+        if emi_receivers:
+            overlaps = _rx_overlaps_tx(adc_windows, instructions.get("tx_gate", (np.array([0.0]), np.array([0.0]))))
+            if overlaps:
+                (rx_start, rx_end), (tx_start, tx_end) = overlaps[0]
+                raise ValueError(
+                    f"The ADC window at {rx_start:.1f}-{rx_end:.1f} us overlaps the TX gate at "
+                    f"{tx_start:.1f}-{tx_end:.1f} us, so the EMI receivers would record while TX is on. "
+                    "Change the sequence or turn off Record EMI during scans."
+                )
+            log.info("EMI receivers %s record the %d ADC window(s), %d samples each",
+                     ", ".join(f"board {b} RX{c}" for b, c in sorted(emi_receivers)),
+                     len(adc_windows), _window_samples(adc_windows, psi._rx_t))
         # Keep the existing instruction plot showing the primarys sequence
         instructions = board_instructions[0]
 
@@ -438,7 +520,8 @@ def run_pulseq(
     #     "grad_vz": psi._flo_dict['grad_vz'],
     #     }
 
-    if boards is not None and getattr(cfg, "MARCOS_ALIGN_FOLLOWERS", False):
+    aligned = boards is not None and bool(getattr(cfg, "MARCOS_ALIGN_FOLLOWERS", False))
+    if aligned:
         trig_delay = cfg.MARCOS_TRIGGER[0]
         for board_id in board_instructions:
             if board_id == 0:
@@ -535,6 +618,18 @@ def run_pulseq(
                 if save_mat:
                     filename = Path(case_path) / mri4all_taskdata.RAWDATA / f"{name}.mat"
                     sio.savemat(filename, {"flocra_data": data})
+        if save_np or save_mat:
+            # Which file is MRI or EMI, and when each sample was taken, for denoising.
+            _write_channel_manifest(
+                Path(case_path) / mri4all_taskdata.RAWDATA / f"{raw_filename}_channels.json",
+                rxd,
+                raw_filename,
+                ".npy" if save_np else ".mat",
+                psi._rx_t,
+                adc_windows,
+                emi_receivers,
+                aligned or set(rxd) <= {0},
+            )
 
     # Very dangerous to call the destructor here!
     # TODO: Check why this is needed and potential impact
