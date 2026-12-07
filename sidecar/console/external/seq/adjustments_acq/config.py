@@ -37,7 +37,7 @@ MARCOS_SINGLE_BOARD_RX = 0  # board 0 receiver used by single-board sequences, o
 MARCOS_BOARD_PROBLEMS = []  # board settings that could not be used, and why
 
 # Trigger delay and length (microseconds), matching the MultiExperiment example.
-MARCOS_TRIGGER = (10, 20000)
+MARCOS_TRIGGER = (0, 2)
 # A follower starts its program when board 0's trigger arrives, then waits its own
 # initial_wait (17 us with the console's settings) before its first event, so its
 # samples lag board 0's by trig_delay + initial_wait. True moves follower receive
