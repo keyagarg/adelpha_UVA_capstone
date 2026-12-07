@@ -240,6 +240,7 @@ def run_pulseq(
     hardware_simulation=None,
     system=None,
     boards=None,
+    return_primary=False,
 ):
     """
     Interpret pulseq .seq file through flocra_pulseq
@@ -262,9 +263,14 @@ def run_pulseq(
         gui_test (bool): Default False, load dummy data for gui testing
         system (pp.Opts): Default None, system configuration for pypulseq
         boards (dict): Optional board IDs mapped to connection settings and rx_channels.
+        return_primary (bool): Default False. With boards, still record and save every
+            receiver, but return only the primary MRI receiver's array (the first receiver
+            not marked EMI, in board then channel order) and also save it as
+            ``<raw_filename>.npy``/``.mat``, the way single-board sequences do. Lets a
+            sequence written for one receiver run on several boards unchanged.
     Returns:
-        numpy.ndarray or dict: Legacy RX0 array or receiver arrays keyed by board and channel.
-        float: (us) Rx period
+        numpy.ndarray or dict: Legacy RX0 array or receiver arrays keyed by board and channel
+            (the primary receiver's array when return_primary is set).
     """
     try:
         cfg.update()
@@ -358,6 +364,8 @@ def run_pulseq(
         log.warning("Could not apply shim offsets: %s", exc)
 
     instructions = _route_tx(instructions, getattr(cfg, "MARCOS_TX_CHANNELS", (0,)))
+    # (board, channel) whose array is returned when return_primary is set
+    primary = None
 
     if boards is not None:
         endpoints = cfg.marcos_board_endpoints(boards)
@@ -393,6 +401,21 @@ def run_pulseq(
         if not any(selected.values()):
             raise ValueError("Select at least one receive channel")
         emi_receivers = {(board_id, channel) for board_id, channels in emi_selected.items() for channel in channels}
+        if return_primary:
+            primary = next(((board_id, channel) for board_id in sorted(selected)
+                            for channel in selected[board_id]
+                            if channel not in emi_selected[board_id]), None)
+            if primary is None:
+                raise ValueError(
+                    "No receiver is marked MRI, so the scan has no channel to reconstruct. "
+                    "Mark one as MRI in Settings > Imaging Console > MaRCoS boards."
+                )
+            log.info("Board %s RX%s is the primary MRI receiver; every receiver is saved as raw data",
+                     *primary)
+        # EMI receivers must not record while TX is on. This is about the data (an EMI
+        # channel should hold interference, not the RF pulse), not hardware protection:
+        # rx_en only decides what is recorded, and the pulse still reaches the EMI coils
+        # and the Red Pitaya inputs whether or not they are recording.
         if emi_receivers:
             overlaps = _rx_overlaps_tx(adc_windows, instructions.get("tx_gate", (np.array([0.0]), np.array([0.0]))))
             if overlaps:
@@ -426,7 +449,7 @@ def run_pulseq(
 
     if hardware_simulation:
         log.info("Hardware simulation set. Skipping scan.")
-        if boards is not None:
+        if boards is not None and primary is None:
             return {board_id: {f"rx{ch}": np.array([], dtype=np.complex128)
                                for ch in channels}
                     for board_id, channels in selected.items()}, psi._rx_t
@@ -618,6 +641,16 @@ def run_pulseq(
                 if save_mat:
                     filename = Path(case_path) / mri4all_taskdata.RAWDATA / f"{name}.mat"
                     sio.savemat(filename, {"flocra_data": data})
+        if primary is not None:
+            # Also save the primary receiver under the single-board name, so recon that
+            # reads rawdata/<raw_filename>.npy finds the same data it always did.
+            board_id, channel = primary
+            data = rxd[board_id][f"rx{channel}"]
+            if save_np:
+                np.save(Path(case_path) / mri4all_taskdata.RAWDATA / f"{raw_filename}.npy", data)
+            if save_mat:
+                sio.savemat(Path(case_path) / mri4all_taskdata.RAWDATA / f"{raw_filename}.mat",
+                            {"flocra_data": data})
         if save_np or save_mat:
             # Which file is MRI or EMI, and when each sample was taken, for denoising.
             _write_channel_manifest(
@@ -638,7 +671,11 @@ def run_pulseq(
 
 
     # Return rx output array and rx period
-    return rxd[f"rx{single_rx}"] if boards is None else rxd, psi._rx_t
+    if boards is None:
+        return rxd[f"rx{single_rx}"], psi._rx_t
+    if primary is not None:
+        return rxd[primary[0]][f"rx{primary[1]}"], psi._rx_t
+    return rxd, psi._rx_t
 
 
 
