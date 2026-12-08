@@ -410,6 +410,8 @@ class SequencePulseqFile(PulseqSequence, registry_key=Path(__file__).stem):
     def run_sequence(self, scan_task) -> bool:
         log.info("Running %s", self.seq_file_path)
         plt.close("all")
+        # multi-board if enabled in Settings (see MULTI_BOARD_SEQUENCES in config.py)
+        boards = cfg.scan_boards("pulseq_file")
         rxd, rx_t = run_pulseq(
             seq_file=self.seq_file_path,
             rf_center=scan_task.adjustment.rf.larmor_frequency,
@@ -426,6 +428,8 @@ class SequencePulseqFile(PulseqSequence, registry_key=Path(__file__).stem):
             case_path=self.get_working_folder(),
             raw_filename="raw",
             plot_instructions=True,   # drawn before the hardware step, so also in simulation
+            boards=boards,
+            return_primary=True,
         )
         has_data = rxd is not None and getattr(rxd, "size", 0) > 0
         # Measured signal takes viewer 1 when there is one; otherwise the sequence does.

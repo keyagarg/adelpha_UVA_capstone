@@ -36,14 +36,18 @@ MARCOS_TX_CHANNELS = (0,)  # board 0 TX outputs that play the RF pulse
 MARCOS_SINGLE_BOARD_RX = 0  # board 0 receiver used by single-board sequences, or None
 MARCOS_BOARD_PROBLEMS = []  # board settings that could not be used, and why
 
-# Sequences (registry names) that run on MARCOS_SCAN_BOARDS when it is set. Every other
-# sequence records on board 0 alone. To add one, list it here and have its run_sequence()
-# pass boards=scan_boards(<name>) to run_pulseq (with return_primary=True if it expects
-# one array back).
-MULTI_BOARD_SEQUENCES = ("FID", "se_2D")
+# Sequences that can run on multiple boards (MARCOS_SCAN_BOARDS). Adjustments aren't
+# listed and always use board 0. New sequences also need to pass boards=scan_boards(name)
+# and return_primary=True to run_pulseq.
+MULTI_BOARD_SEQUENCES = (
+    "FID", "noisescan", "pulseq_file",
+    "rf_se", "rf_tse",
+    "se_1D", "se_2D", "se_3D", "tse_2D", "tse_3D",
+    "gre_1D", "gre_3D", "bssfp_3D",
+)
 
 def scan_boards(sequence):
-    """The boards a scan of ``sequence`` runs on, or None for the single-board path."""
+    """Boards for this sequence, or None to use board 0 only."""
     return MARCOS_SCAN_BOARDS if sequence in MULTI_BOARD_SEQUENCES else None
 
 # Trigger delay and length (microseconds), matching the MultiExperiment example.

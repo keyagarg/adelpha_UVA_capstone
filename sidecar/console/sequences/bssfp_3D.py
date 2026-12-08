@@ -200,6 +200,8 @@ class SequenceBSSFP_3D(PulseqSequence, registry_key=Path(__file__).stem):
 
         plot_instructions = True
 
+        # multi-board if enabled in Settings (see MULTI_BOARD_SEQUENCES in config.py)
+        boards = cfg.scan_boards("bssfp_3D")
         rxd, rx_t = run_pulseq(
             seq_file=self.seq_file_path,
             rf_center=cfg.LARMOR_FREQ,
@@ -218,6 +220,8 @@ class SequenceBSSFP_3D(PulseqSequence, registry_key=Path(__file__).stem):
             raw_filename="raw",
             expected_duration_sec=expected_duration_sec,
             plot_instructions=plot_instructions,
+            boards=boards,
+            return_primary=True,
         )
 
         if plot_instructions:

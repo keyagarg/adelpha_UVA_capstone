@@ -65,7 +65,7 @@ it("reports missing addresses, duplicate addresses and missing MRI receivers", (
     follower("169.254.44.172"),
   ];
   expect(boardProblems(boards, "169.254.44.172", 11111)).toEqual([
-    "Board 0 has no MRI receiver. Sequences other than FID and the 2D Spin-Echo record on board 0 and will not run.",
+    "Board 0 has no MRI receiver. The adjustments record on board 0 and will not run.",
     "Board 1 has no address, so it is left out.",
     "Boards 0 and 2 use the same address, 169.254.44.172:11111.",
   ]);

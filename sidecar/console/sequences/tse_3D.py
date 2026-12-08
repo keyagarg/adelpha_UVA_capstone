@@ -237,6 +237,8 @@ class SequenceTSE_3D(PulseqSequence, registry_key=Path(__file__).stem):
 
         plot_instructions = self.param_plot_timing
 
+        # multi-board if enabled in Settings (see MULTI_BOARD_SEQUENCES in config.py)
+        boards = cfg.scan_boards("tse_3D")
         rdx, rx_t = run_pulseq(
             seq_file=self.seq_file_path,
             rf_center=cfg.LARMOR_FREQ,
@@ -260,6 +262,8 @@ class SequenceTSE_3D(PulseqSequence, registry_key=Path(__file__).stem):
             expected_duration_sec=expected_duration_sec,
             plot_instructions=plot_instructions,
             hardware_simulation=config.get_config().is_hardware_simulation(),
+            boards=boards,
+            return_primary=True,
         )
 
         if plot_instructions:

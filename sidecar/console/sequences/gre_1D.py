@@ -139,6 +139,8 @@ class SequenceGRE_1D(PulseqSequence, registry_key=Path(__file__).stem):
         log.info("Running sequence " + self.get_name())
         ipc_comm.send_status(f"Preparing scan...")
 
+        # multi-board if enabled in Settings (see MULTI_BOARD_SEQUENCES in config.py)
+        boards = cfg.scan_boards("gre_1D")
         rxd, rx_t = run_pulseq(
             seq_file=self.seq_file_path,
             rf_center=cfg.LARMOR_FREQ,
@@ -155,6 +157,8 @@ class SequenceGRE_1D(PulseqSequence, registry_key=Path(__file__).stem):
             gui_test=False,
             case_path=self.get_working_folder(),
             raw_filename="raw",
+            boards=boards,
+            return_primary=True,
         )
 
         if rxd is None or getattr(rxd, "size", 0) == 0:

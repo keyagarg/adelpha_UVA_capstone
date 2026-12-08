@@ -1,5 +1,6 @@
 """Board settings from Settings > Imaging Console > MaRCoS boards, and how scans and EMI use them."""
 import json
+from pathlib import Path
 import os
 import sys
 
@@ -423,16 +424,36 @@ def test_without_return_primary_boards_still_give_every_receiver(multi, tmp_path
 
 # --- Which sequences run on several boards ---------------------------------------
 
-def test_only_listed_sequences_run_on_the_scan_boards(monkeypatch):
+SCANS = ("FID", "noisescan", "pulseq_file", "rf_se", "rf_tse", "se_1D", "se_2D", "se_3D",
+         "tse_2D", "tse_3D", "gre_1D", "gre_3D", "bssfp_3D")
+
+
+def test_every_scan_runs_on_the_scan_boards_and_adjustments_stay_on_board_0(monkeypatch):
     boards = {0: dict(ip=SCANNER, port=11111, rx_channels=(0,)),
               1: dict(ip="169.254.93.61", port=11111, rx_channels=(0, 1), emi_channels=(0, 1))}
     monkeypatch.setattr(cfg, "MARCOS_SCAN_BOARDS", boards)
-    assert cfg.scan_boards("FID") is boards
-    assert cfg.scan_boards("se_2D") is boards
-    for name in ("se_1D", "tse_2D", "gre_3D", "noisescan", "adj_frequency"):
+    assert set(cfg.MULTI_BOARD_SEQUENCES) == set(SCANS)
+    for name in SCANS:
+        assert cfg.scan_boards(name) is boards
+    for name in ("adj_frequency", "adj_rf_duration", "adj_shim_amplitude", "prescan_frequency"):
         assert cfg.scan_boards(name) is None
     monkeypatch.setattr(cfg, "MARCOS_SCAN_BOARDS", None)
-    assert cfg.scan_boards("se_2D") is None  # the default single-board setup
+    assert all(cfg.scan_boards(name) is None for name in SCANS)  # default: single board
+
+
+@pytest.mark.parametrize("name", [s for s in SCANS if s != "FID"])
+def test_each_scan_passes_its_boards_and_asks_for_the_primary_receiver(name):
+    # check the run_pulseq call in the sequence file itself
+    import ast
+    source = (Path(__file__).resolve().parents[1] / "sequences" / f"{name}.py").read_text()
+    tree = ast.parse(source)
+    calls = [n for n in ast.walk(tree)
+             if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "run_pulseq"]
+    assert len(calls) == 1
+    keywords = {k.arg: k.value for k in calls[0].keywords}
+    assert isinstance(keywords.get("return_primary"), ast.Constant) and keywords["return_primary"].value is True
+    assert isinstance(keywords.get("boards"), ast.Name) and keywords["boards"].id == "boards"
+    assert f'boards = cfg.scan_boards("{name}")' in source
 
 
 class _StopAfterRun(Exception):

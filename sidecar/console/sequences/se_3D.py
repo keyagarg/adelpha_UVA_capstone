@@ -86,6 +86,8 @@ class SequenceSE_2D(PulseqSequence, registry_key=Path(__file__).stem):
     def run_sequence(self, scan_task) -> bool:
         log.info("Running sequence " + self.get_name())
 
+        # multi-board if enabled in Settings (see MULTI_BOARD_SEQUENCES in config.py)
+        boards = cfg.scan_boards("se_3D")
         rxd, rx_t = run_pulseq(
             seq_file=self.seq_file_path,
             rf_center=LARMOR_FREQ,
@@ -101,6 +103,8 @@ class SequenceSE_2D(PulseqSequence, registry_key=Path(__file__).stem):
             save_msgs=False,
             gui_test=False,
             case_path=self.get_working_folder(),
+            boards=boards,
+            return_primary=True,
         )
 
         log.info("Done running sequence " + self.get_name())

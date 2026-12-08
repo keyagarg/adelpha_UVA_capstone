@@ -205,10 +205,7 @@ class SequenceSE_2D(PulseqSequence, registry_key=Path(__file__).stem):
             / 1000
         )
 
-        # Runs on several boards when Settings > Imaging Console > MaRCoS boards marks more
-        # than board 0 RX0 as MRI, or Record EMI during scans is on with EMI receivers.
-        # The image still comes from the primary MRI receiver (return_primary); every
-        # receiver is saved as rawdata/raw_board<N>_rx<C>.npy, listed in raw_channels.json.
+        # multi-board if enabled in Settings (see MULTI_BOARD_SEQUENCES in config.py)
         boards = cfg.scan_boards("se_2D")
         rxd, _ = run_pulseq(    
             seq_file=self.seq_file_path,
@@ -220,7 +217,7 @@ class SequenceSE_2D(PulseqSequence, registry_key=Path(__file__).stem):
             shim_y=cfg.SHIM_Y,
             shim_z=cfg.SHIM_Z,
             grad_cal=False,
-            save_np=boards is not None,  # single-board scans still save nothing, as before
+            save_np=boards is not None,  # only save raw data on multi-board runs
             save_mat=False,
             save_msgs=False,
             gui_test=False,

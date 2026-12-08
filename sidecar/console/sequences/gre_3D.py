@@ -195,6 +195,8 @@ class SequenceGRE_3D(PulseqSequence, registry_key=Path(__file__).stem):
             / 1000
         )
 
+        # multi-board if enabled in Settings (see MULTI_BOARD_SEQUENCES in config.py)
+        boards = cfg.scan_boards("gre_3D")
         rxd, rx_t = run_pulseq(
             seq_file=self.seq_file_path,
             rf_center=cfg.LARMOR_FREQ,
@@ -212,6 +214,8 @@ class SequenceGRE_3D(PulseqSequence, registry_key=Path(__file__).stem):
             case_path=self.get_working_folder(),
             raw_filename="raw",
             expected_duration_sec=expected_duration_sec,
+            boards=boards,
+            return_primary=True,
         )
 
         log.info("Done running sequence " + self.get_name())

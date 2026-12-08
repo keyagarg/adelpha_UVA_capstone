@@ -72,7 +72,7 @@ export function boardProblems(boards: MarcosBoard[], scannerIp: string, scannerP
   if (!receivers(boards, "mri").length) problems.push("No receiver is marked MRI, so scans have nothing to record.");
   const board0 = boards[0];
   if (board0 && board0.rx0 !== "mri" && board0.rx1 !== "mri") {
-    problems.push("Board 0 has no MRI receiver. Sequences other than FID and the 2D Spin-Echo record on board 0 and will not run.");
+    problems.push("Board 0 has no MRI receiver. The adjustments record on board 0 and will not run.");
   }
   const seen = new Map<string, number>();
   if (scannerIp.trim()) seen.set(`${scannerIp.trim()}:${scannerPort}`, 0);

@@ -101,6 +101,8 @@ class SequenceRFTSE(PulseqSequence, registry_key=Path(__file__).stem):
         # reading configuration data from config.json
         # configuration_data=reading_json_parameter(file_name='config.json')
 
+        # multi-board if enabled in Settings (see MULTI_BOARD_SEQUENCES in config.py)
+        boards = cfg.scan_boards("rf_tse")
         rxd, rx_t = run_pulseq(
             seq_file=self.seq_file_path,
             rf_center=cfg.LARMOR_FREQ,
@@ -111,11 +113,14 @@ class SequenceRFTSE(PulseqSequence, registry_key=Path(__file__).stem):
             shim_y=0,
             shim_z=0,
             grad_cal=False,
-            save_np=False,
+            save_np=boards is not None,  # only save raw data on multi-board runs
             save_mat=False,
             save_msgs=False,
             gui_test=False,
             case_path=self.get_working_folder(),
+            raw_filename="raw",
+            boards=boards,
+            return_primary=True,
         )
 
         plt.clf()

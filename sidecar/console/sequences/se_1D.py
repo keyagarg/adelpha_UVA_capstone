@@ -211,6 +211,8 @@ class SequenceRF_SE(PulseqSequence, registry_key=Path(__file__).stem):
 
     def run_sequence(self, scan_task) -> bool:
         log.info("Running sequence " + self.get_name())
+        # multi-board if enabled in Settings (see MULTI_BOARD_SEQUENCES in config.py)
+        boards = cfg.scan_boards("se_1D")
         rxd, _ = run_pulseq(
         seq_file=self.seq_file_path,
         rf_center=cfg.LARMOR_FREQ, #scan_task.adjustment.rf.larmor_frequency,
@@ -221,12 +223,15 @@ class SequenceRF_SE(PulseqSequence, registry_key=Path(__file__).stem):
         shim_y=cfg.SHIM_Y,
         shim_z=cfg.SHIM_Z,
         grad_cal=False,
-        save_np=False,
+        save_np=boards is not None,  # only save raw data on multi-board runs
         save_mat=False,
         save_msgs=True,
         gui_test=False,
         case_path=self.get_working_folder(),
-        system = self.system
+        system = self.system,
+        raw_filename="raw",
+        boards=boards,
+        return_primary=True,
         )
         if rxd is None or getattr(rxd, "size", 0) == 0:
             log.info("No raw data (hardware simulation or empty acquisition)")
