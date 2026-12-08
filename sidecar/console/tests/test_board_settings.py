@@ -362,6 +362,64 @@ def test_emi_receivers_must_also_be_recorded(fake_boards):
     with pytest.raises(ValueError, match="EMI receiver"):
         run({0: dict(ip=SCANNER, port=11111, rx_channels=(0,), emi_channels=(1,))})
 
+# --- return_primary: several boards, one array back -----------------------------
+
+TWO_BOARDS_WITH_EMI = {
+    0: dict(ip=SCANNER, port=11111, rx_channels=(0, 1), emi_channels=(1,)),
+    1: dict(ip="169.254.93.61", port=11111, rx_channels=(0, 1), emi_channels=(0, 1)),
+}
+
+
+@pytest.fixture
+def multi(fake_boards):
+    fake_boards.setattr(cfg, "MARCOS_TX_CHANNELS", (0,))
+    fake_boards.setattr(cfg, "MARCOS_ALIGN_FOLLOWERS", False)
+    fake_boards.setattr(cfg, "MARCOS_RUN_TIMEOUT_S", 5)
+    return fake_boards
+
+
+def run_primary(tmp_path, boards, **kwargs):
+    (tmp_path / "rawdata").mkdir(exist_ok=True)
+    options = dict(rf_center=2.0, system=object(), hardware_simulation=False, boards=boards,
+                   return_primary=True, case_path=str(tmp_path), raw_filename="raw")
+    options.update(kwargs)
+    return scripts.run_pulseq("x.seq", **options)
+
+
+def test_return_primary_gives_back_the_mri_receiver_and_saves_every_receiver(multi, tmp_path):
+    data, rx_t = run_primary(tmp_path, TWO_BOARDS_WITH_EMI, save_np=True)
+    assert isinstance(data, np.ndarray) and data.shape == (64,)
+    assert np.all(data == 0.0)  # board 0 RX0's marker
+    assert rx_t == 3.125
+    raw = tmp_path / "rawdata"
+    np.testing.assert_array_equal(np.load(raw / "raw.npy"), data)
+    for name in ("board0_rx0", "board0_rx1", "board1_rx0", "board1_rx1"):
+        assert (raw / f"raw_{name}.npy").exists()
+    roles = {(c["board"], c["channel"]): c["role"]
+             for c in json.loads((raw / "raw_channels.json").read_text())["channels"]}
+    assert roles == {(0, "rx0"): "mri", (0, "rx1"): "emi", (1, "rx0"): "emi", (1, "rx1"): "emi"}
+
+
+def test_return_primary_skips_receivers_marked_emi(multi, tmp_path):
+    boards = {0: dict(ip=SCANNER, port=11111, rx_channels=(0, 1), emi_channels=(0,))}
+    data, _ = run_primary(tmp_path, boards)
+    assert np.all(data == 1.0)  # board 0 RX1's marker: RX0 is EMI
+
+
+def test_return_primary_refuses_when_every_receiver_is_emi(multi, tmp_path):
+    boards = {0: dict(ip=SCANNER, port=11111, rx_channels=(0,), emi_channels=(0,))}
+    with pytest.raises(ValueError, match="no channel to reconstruct"):
+        run_primary(tmp_path, boards)
+
+
+def test_return_primary_in_hardware_simulation_is_an_empty_array(multi, tmp_path):
+    data, _ = run_primary(tmp_path, TWO_BOARDS_WITH_EMI, hardware_simulation=True)
+    assert isinstance(data, np.ndarray) and data.size == 0
+
+
+def test_without_return_primary_boards_still_give_every_receiver(multi, tmp_path):
+    rxd, _ = run_primary(tmp_path, TWO_BOARDS_WITH_EMI, return_primary=False)
+    assert set(rxd) == {0, 1} and set(rxd[1]) == {"rx0", "rx1"}
 
 # --- Which sequences run on several boards ---------------------------------------
 

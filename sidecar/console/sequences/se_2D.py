@@ -231,7 +231,6 @@ class SequenceSE_2D(PulseqSequence, registry_key=Path(__file__).stem):
             boards=boards,
             return_primary=True,
         )
-        )
 
         # # Compute the average
         self.param_oversampling = 2

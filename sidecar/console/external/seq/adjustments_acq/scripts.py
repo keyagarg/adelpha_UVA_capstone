@@ -271,6 +271,7 @@ def run_pulseq(
     Returns:
         numpy.ndarray or dict: Legacy RX0 array or receiver arrays keyed by board and channel
             (the primary receiver's array when return_primary is set).
+        float: (us) Rx period
     """
     try:
         cfg.update()
