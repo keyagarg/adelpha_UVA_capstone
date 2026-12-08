@@ -199,7 +199,7 @@ export function ScannerHardwareSection({ compact = false }: { compact?: boolean 
         <>
           <SettingsSection
             title="MaRCoS boards"
-            description="Board 0 is the scanner above: it plays the RF pulse and gradients and triggers the other boards. Mark each receiver MRI (recorded by scans), EMI (recorded by the EMI tool) or Off. Only FID records on more than one board; other sequences record on board 0's MRI receiver."
+            description="Board 0 is the scanner above: it plays the RF pulse and gradients and triggers the other boards. Mark each receiver MRI (recorded by scans), EMI (recorded by the EMI tool) or Off. Only FID and the 2D Spin-Echo record on more than one board; other sequences record on board 0's MRI receiver."
             actions={
               <button type="button" className="settings-btn" onClick={() => changeBoardCount(addBoard(boards))}>
                 <Plus size={14} strokeWidth={1.8} aria-hidden />
@@ -215,7 +215,7 @@ export function ScannerHardwareSection({ compact = false }: { compact?: boolean 
             ))}
             <SettingsRow
               title="Record EMI during scans"
-              description="FID also records the receivers marked EMI, during the same ADC windows as the MRI receivers, so their samples line up. Its raw data gets one file per receiver and raw_channels.json, which says which file is MRI or EMI and when the samples were taken."
+              description="FID and the 2D Spin-Echo also record the receivers marked EMI, during the same ADC windows as the MRI receivers, so their samples line up. Its raw data gets one file per receiver and raw_channels.json, which says which file is MRI or EMI and when the samples were taken."
             >
               <Switch
                 label="Record EMI during scans"

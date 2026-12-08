@@ -28,13 +28,23 @@ DBG_FA_REF = 180
 # Red Pitaya boards come from Settings > Imaging Console > MaRCoS boards, saved in
 # config_acq.json as marcos_parameters.boards. Board 0 is the controller and uses the
 # Scanner IP. The values below are rebuilt by update(); board_layout() describes them.
-MARCOS_BOARDS = None  # FID's boards, or None for the original single-board path
-MARCOS_SCAN_BOARDS = None  # the boards FID runs on: MARCOS_BOARDS, plus EMI receivers when recording EMI during scans
+MARCOS_BOARDS = None  # multi-board scans' boards, or None for the original single-board path
+MARCOS_SCAN_BOARDS = None  # the boards multi-board scans run on: MARCOS_BOARDS, plus EMI receivers when recording EMI during scans
 MARCOS_BOARD_ADDRESSES = {}  # every board with an address: {id: dict(ip, port[, set_cic_shift])}
 MARCOS_RX_ROLES = {}  # {(board, channel): "mri" or "emi"}
 MARCOS_TX_CHANNELS = (0,)  # board 0 TX outputs that play the RF pulse
 MARCOS_SINGLE_BOARD_RX = 0  # board 0 receiver used by single-board sequences, or None
 MARCOS_BOARD_PROBLEMS = []  # board settings that could not be used, and why
+
+# Sequences (registry names) that run on MARCOS_SCAN_BOARDS when it is set. Every other
+# sequence records on board 0 alone. To add one, list it here and have its run_sequence()
+# pass boards=scan_boards(<name>) to run_pulseq (with return_primary=True if it expects
+# one array back).
+MULTI_BOARD_SEQUENCES = ("FID", "se_2D")
+
+def scan_boards(sequence):
+    """The boards a scan of ``sequence`` runs on, or None for the single-board path."""
+    return MARCOS_SCAN_BOARDS if sequence in MULTI_BOARD_SEQUENCES else None
 
 # Trigger delay and length (microseconds), matching the MultiExperiment example.
 MARCOS_TRIGGER = (0, 2)
@@ -89,11 +99,11 @@ def board_layout(boards, scanner_ip, port, record_emi=False):
     ``boards`` is ``marcos_parameters.boards``; the list index is the board id.
     Board 0 takes ``scanner_ip`` and ``port``; other boards their own address.
 
-    MARCOS_BOARDS: FID's boards, ``{id: dict(ip, port, rx_channels[, set_cic_shift])}``
+    MARCOS_BOARDS: multi-board scans' boards, ``{id: dict(ip, port, rx_channels[, set_cic_shift])}``
         with each board's MRI receivers. Board 0 is always included because it sends
         the trigger. None when the only MRI receiver is board 0 RX0, which keeps the
         original single-board path.
-    MARCOS_SCAN_BOARDS: the boards FID runs on. With ``record_emi`` (Settings > Record
+    MARCOS_SCAN_BOARDS: the boards the MULTI_BOARD_SEQUENCES run on. With ``record_emi`` (Settings > Record
         EMI during scans), at least one receiver marked MRI and one marked EMI: the MRI
         boards plus every board with a receiver marked EMI, ``{id: dict(ip, port,
         rx_channels, emi_channels[, set_cic_shift])}``, where rx_channels holds both

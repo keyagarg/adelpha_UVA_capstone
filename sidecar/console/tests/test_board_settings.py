@@ -361,3 +361,46 @@ def test_emi_receivers_refuse_an_adc_window_during_tx(fake_boards):
 def test_emi_receivers_must_also_be_recorded(fake_boards):
     with pytest.raises(ValueError, match="EMI receiver"):
         run({0: dict(ip=SCANNER, port=11111, rx_channels=(0,), emi_channels=(1,))})
+
+
+# --- Which sequences run on several boards ---------------------------------------
+
+def test_only_listed_sequences_run_on_the_scan_boards(monkeypatch):
+    boards = {0: dict(ip=SCANNER, port=11111, rx_channels=(0,)),
+              1: dict(ip="169.254.93.61", port=11111, rx_channels=(0, 1), emi_channels=(0, 1))}
+    monkeypatch.setattr(cfg, "MARCOS_SCAN_BOARDS", boards)
+    assert cfg.scan_boards("FID") is boards
+    assert cfg.scan_boards("se_2D") is boards
+    for name in ("se_1D", "tse_2D", "gre_3D", "noisescan", "adj_frequency"):
+        assert cfg.scan_boards(name) is None
+    monkeypatch.setattr(cfg, "MARCOS_SCAN_BOARDS", None)
+    assert cfg.scan_boards("se_2D") is None  # the default single-board setup
+
+
+class _StopAfterRun(Exception):
+    pass
+
+
+@pytest.mark.parametrize("scan_boards", [None, {0: dict(ip=SCANNER, port=11111, rx_channels=(0,))}])
+def test_2d_spin_echo_passes_the_scan_boards_and_asks_for_the_primary_receiver(monkeypatch, tmp_path, scan_boards):
+    se_2D = pytest.importorskip("sequences.se_2D")
+    calls = []
+
+    def fake_run_pulseq(**kwargs):
+        calls.append(kwargs)
+        raise _StopAfterRun
+
+    monkeypatch.setattr(se_2D, "run_pulseq", fake_run_pulseq)
+    monkeypatch.setattr(cfg, "MARCOS_SCAN_BOARDS", scan_boards)
+    seq = se_2D.SequenceSE_2D()
+    seq.param_TR, seq.param_Base_Resolution = 100, 64
+    seq.seq_file_path = "x.seq"
+    seq.system = type("System", (), {"grad_raster_time": 10e-6})()
+    seq.set_working_folder(str(tmp_path))
+    with pytest.raises(_StopAfterRun):
+        seq.run_sequence(scan_task=None)
+    (kwargs,) = calls
+    assert kwargs["boards"] is scan_boards
+    assert kwargs["return_primary"] is True
+    assert kwargs["save_np"] is (scan_boards is not None)  # single-board saves nothing, as before
+    assert kwargs["raw_filename"] == "raw"

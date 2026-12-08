@@ -25,7 +25,8 @@ class ShimParameters(BaseModel):
 ### marcos_parameters.boards: one entry per Red Pitaya, set in Settings > Imaging Console.
 ### The list index is the board id. Board 0 is the controller: it uses the Scanner IP and
 ### the MaRCoS port, plays the RF pulse and gradients, and triggers the other boards.
-### Only FID records on more than one board; other sequences use board 0 alone.
+### Only FID and the 2D Spin-Echo record on more than one board (MULTI_BOARD_SEQUENCES in
+### external/seq/adjustments_acq/config.py); other sequences use board 0 alone.
 RxRole = Literal["off", "mri", "emi"]
 
 

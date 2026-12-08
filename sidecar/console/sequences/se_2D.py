@@ -205,6 +205,11 @@ class SequenceSE_2D(PulseqSequence, registry_key=Path(__file__).stem):
             / 1000
         )
 
+        # Runs on several boards when Settings > Imaging Console > MaRCoS boards marks more
+        # than board 0 RX0 as MRI, or Record EMI during scans is on with EMI receivers.
+        # The image still comes from the primary MRI receiver (return_primary); every
+        # receiver is saved as rawdata/raw_board<N>_rx<C>.npy, listed in raw_channels.json.
+        boards = cfg.scan_boards("se_2D")
         rxd, _ = run_pulseq(    
             seq_file=self.seq_file_path,
             rf_center=cfg.LARMOR_FREQ,
@@ -215,13 +220,17 @@ class SequenceSE_2D(PulseqSequence, registry_key=Path(__file__).stem):
             shim_y=cfg.SHIM_Y,
             shim_z=cfg.SHIM_Z,
             grad_cal=False,
-            save_np=False,
+            save_np=boards is not None,  # single-board scans still save nothing, as before
             save_mat=False,
             save_msgs=False,
             gui_test=False,
             case_path=self.get_working_folder(),
+            raw_filename="raw",
             expected_duration_sec=expected_duration_sec,
             system = self.system,
+            boards=boards,
+            return_primary=True,
+        )
         )
 
         # # Compute the average
