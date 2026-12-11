@@ -15,6 +15,7 @@ from external.seq.adjustments_acq.scripts import run_pulseq
 from sequences import PulseqSequence
 from sequences.common import make_rf_se
 import common.logger as logger
+from sequences.common.denoise import denoise, check_emi_recording
 
 log = logger.get_logger()
 
@@ -27,6 +28,7 @@ class SequenceRF_SE(PulseqSequence, registry_key=Path(__file__).stem):
     param_ADC_samples: int = 512
     param_ADC_duration: int = 5120
     param_debug_plot: bool = True
+    denoise_method = None  # set by the "+ ..." versions in rf_se_denoise.py
     
 
     @classmethod
@@ -39,7 +41,7 @@ class SequenceRF_SE(PulseqSequence, registry_key=Path(__file__).stem):
 
     def setup_ui(self, widget) -> bool:
         seq_path = os.path.dirname(os.path.abspath(__file__))
-        uic.loadUi(f"{seq_path}/{self.get_name()}/interface.ui", widget)
+        uic.loadUi(f"{seq_path}/rf_se/interface.ui", widget)
         return True
 
     def get_parameters(self) -> dict:
@@ -102,6 +104,8 @@ class SequenceRF_SE(PulseqSequence, registry_key=Path(__file__).stem):
         return self.is_valid()
 
     def calculate_sequence(self, scan_task) -> bool:
+        if self.denoise_method:
+            check_emi_recording(self.denoise_method)  # fails the scan before any hardware runs
         scan_task.processing.recon_mode = "bypass"
 
         self.seq_file_path = self.get_working_folder() + "/seq/acq0.seq"
@@ -163,6 +167,9 @@ class SequenceRF_SE(PulseqSequence, registry_key=Path(__file__).stem):
         # Compute the average
         rxd_rs = np.reshape(rxd, (int(rxd.shape[0]/self.param_NSA), self.param_NSA), order='F')
         # log.info("New shape of rx data:", rxd_rs.shape)
+        if self.denoise_method:
+            log.info("Denoising with " + self.denoise_method)
+            rxd_rs = denoise(self.denoise_method, rxd_rs, self.get_working_folder())
         rxd_avg = (np.average(rxd_rs, axis=1))
         log.info("Done running sequence " + self.get_name())
         log.info("Ran sequence at " + str(cfg.LARMOR_FREQ) + " MHz")
