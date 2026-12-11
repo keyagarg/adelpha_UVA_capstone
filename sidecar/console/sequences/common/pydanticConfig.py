@@ -63,6 +63,10 @@ class MarcosParameters(BaseModel):
     # FID also records the receivers marked EMI, during the same ADC windows as the
     # MRI receivers, so their samples line up. Off: only the EMI tool records them.
     record_emi_during_scans: bool = False
+    # FPGA image that Start MaRCoS, and the automatic start before a scan, load on every
+    # board: "ext2" is Patrick's marcos_fpga_ext2.bit (the followers take board 0's clock);
+    # "standard" is marcos_fpga_rp-122.bit (rp-125 at 125 MHz). See services/ui/marcos_boot.py.
+    fpga_bitstream: str = "ext2"
 
     @model_validator(mode="after")
     def _board0_transmits(self):

@@ -10,6 +10,7 @@ import {
   saveConfig,
   startMarcosServer,
   type AcqConfig,
+  type FpgaBitstream,
   type MarcosBoard,
   type MriConfig,
   type RxRole,
@@ -57,6 +58,8 @@ export function ScannerHardwareSection({ compact = false }: { compact?: boolean 
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [starting, setStarting] = useState(false);
+  // Last Start MaRCoS result, shown under the button.
+  const [startNote, setStartNote] = useState("");
   // Ping result per board, keyed by board id; cleared when boards are added or removed.
   const [boardPings, setBoardPings] = useState<Record<number, string>>({});
   const operatorTimer = useRef<number | null>(null);
@@ -123,9 +126,11 @@ export function ScannerHardwareSection({ compact = false }: { compact?: boolean 
   const runStart = async () => {
     setStarting(true);
     setError("");
+    setStartNote("");
     try {
       const result = await startMarcosServer();
       if (!result.ok) setError(result.detail || "MaRCoS start failed");
+      else setStartNote(result.detail || "MaRCoS started");
     } catch (err) {
       setError(err instanceof Error ? err.message : "MaRCoS start failed");
     } finally {
@@ -188,8 +193,39 @@ export function ScannerHardwareSection({ compact = false }: { compact?: boolean 
             Ping
           </button>
         </SettingsRow>
-        <SettingsRow title="Start MaRCoS">
-          <button type="button" className="settings-btn settings-btn-accent" onClick={() => void runStart()} disabled={starting || simulation}>
+        <SettingsRow
+          title="FPGA bitstream"
+          description="Loaded on every board by Start MaRCoS, and on any board that is down when a scan starts. The follower boards need Patrick's ext2."
+        >
+          <Select
+            compact
+            label="FPGA bitstream"
+            value={acq.marcos_parameters.fpga_bitstream ?? "ext2"}
+            onChange={(value) =>
+              queueAcq({
+                ...acq,
+                marcos_parameters: { ...acq.marcos_parameters, fpga_bitstream: value as FpgaBitstream },
+              })
+            }
+            options={[
+              { value: "ext2", label: "Patrick's ext2" },
+              { value: "standard", label: "Standard rp-122" },
+            ]}
+          />
+        </SettingsRow>
+        <SettingsRow
+          title="Start MaRCoS"
+          description={
+            startNote ||
+            "Loads the FPGA bitstream and restarts marcos_server on board 0, then on each follower."
+          }
+        >
+          <button
+            type="button"
+            className="settings-btn settings-btn-accent"
+            onClick={() => void runStart()}
+            disabled={starting || saving || simulation}
+          >
             <Play size={14} strokeWidth={1.8} aria-hidden />
             {starting ? "Starting…" : "Start MaRCoS"}
           </button>

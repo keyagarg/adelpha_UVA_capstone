@@ -636,7 +636,7 @@ def device_reset():
 @app.post("/device/marcos/start", response_model=DeviceMarcosStartResponse)
 def device_marcos_start() -> DeviceMarcosStartResponse:
     from services.ui.control import marcos_port
-    from services.ui.marcos_boot import ensure_marcos_server, fpga_device
+    from services.ui.marcos_boot import fpga_device, marcos_board_targets, start_marcos_boards
     from sequences.common.util import reading_json_parameter
 
     config.load_config()
@@ -649,8 +649,10 @@ def device_marcos_start() -> DeviceMarcosStartResponse:
             ip=cfg.scanner_ip,
         )
     clock = reading_json_parameter().marcos_parameters.fpga_clock_frequency_MHz
-    result = ensure_marcos_server(cfg.scanner_ip, port=marcos_port(), device=fpga_device(clock), force=True)
-    return DeviceMarcosStartResponse(**result)
+    # Board 0, then every follower in Settings > MaRCoS boards, with Settings > FPGA bitstream.
+    targets = marcos_board_targets(cfg.scanner_ip, marcos_port())
+    result = start_marcos_boards(targets, device=fpga_device(clock))
+    return DeviceMarcosStartResponse(**{k: v for k, v in result.items() if k != "boards"})
 
 
 @app.post("/studies/clone")

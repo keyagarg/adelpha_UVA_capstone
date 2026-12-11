@@ -7,6 +7,10 @@ Matches the MRI4ALL wiki after every power-up:
     ~/marcos_server
 
 https://github.com/mri4all/console/wiki/Setting-up-the-Red-Pitaya-board
+
+Which image is loaded is set in Settings > Imaging Console (marcos_parameters.fpga_bitstream):
+"ext2" (the default) is Patrick's marcos_fpga_ext2.bit, the image copy_bitstream_ext.sh loads,
+which the follower boards need; "standard" is marcos_fpga_rp-122.bit (rp-125 at 125 MHz).
 """
 
 from __future__ import annotations
@@ -63,6 +67,37 @@ def fpga_device(clock_mhz: float | None = None) -> str:
     if clock_mhz is not None and abs(float(clock_mhz) - 125.0) < 1:
         return "rp-125"
     return "rp-122"
+
+
+# Settings > Imaging Console > FPGA bitstream (marcos_parameters.fpga_bitstream).
+BITSTREAMS = ("ext2", "standard")
+DEFAULT_BITSTREAM = "ext2"
+
+
+def fpga_bitstream() -> str:
+    """The FPGA image chosen in Settings; ext2 when unset, unknown or unreadable."""
+    try:
+        from sequences.common.util import reading_json_parameter
+
+        value = getattr(reading_json_parameter().marcos_parameters, "fpga_bitstream", DEFAULT_BITSTREAM)
+    except Exception as exc:
+        log.warning("Could not read the FPGA bitstream setting, using %s: %s", DEFAULT_BITSTREAM, exc)
+        return DEFAULT_BITSTREAM
+    if value not in BITSTREAMS:
+        log.warning("Unknown FPGA bitstream %r, using %s", value, DEFAULT_BITSTREAM)
+        return DEFAULT_BITSTREAM
+    return value
+
+
+def bitstream_files(device: str, bitstream: str) -> dict[str, str]:
+    """marcos_extras file names: "bit" for /dev/xdevcfg, "bin" and "dtbo" for the FPGA manager."""
+    if bitstream == "ext2":
+        return {"bit": "marcos_fpga_ext2.bit", "bin": "marcos_fpga_ext2.bin", "dtbo": "marcos_fpga_ext2.dtbo"}
+    return {
+        "bit": f"marcos_fpga_{device}.bit",
+        "bin": f"marcos_fpga_{device}.bit.bin",
+        "dtbo": f"marcos_fpga_{device}.dtbo",
+    }
 
 
 def _password() -> str:
@@ -182,18 +217,19 @@ def _sync_clock(session: RpSession) -> None:
     )
 
 
-def _load_bitstream(session: RpSession, device: str) -> bool:
+def _load_bitstream(session: RpSession, device: str, bitstream: str = DEFAULT_BITSTREAM) -> bool:
     extras = extras_dir()
     if extras is None:
         log.warning("marcos_extras not found; skipping FPGA bitstream")
         return False
+    files = bitstream_files(device, bitstream)
     code, out, err = session.run("uname -n")
     if code != 0:
         raise RuntimeError((err or out or "uname failed").strip())
     host = out.strip()
     if host == "redpitaya":
-        session.put(extras / f"marcos_fpga_{device}.bit.bin", "/lib/firmware/marcos_fpga.bit.bin")
-        session.put(extras / f"marcos_fpga_{device}.dtbo", "/lib/firmware/marcos_fpga.dtbo")
+        session.put(extras / files["bin"], "/lib/firmware/marcos_fpga.bit.bin")
+        session.put(extras / files["dtbo"], "/lib/firmware/marcos_fpga.dtbo")
         overlay = """
 if [ -d /sys/kernel/config/device-tree/overlays/full ]; then rmdir /sys/kernel/config/device-tree/overlays/full; fi
 echo 0 > /sys/class/fpga_manager/fpga0/flags
@@ -202,9 +238,9 @@ echo -n marcos_fpga.dtbo > /sys/kernel/config/device-tree/overlays/full/path
 """
         session.check(overlay, timeout=40)
     else:
-        session.put(extras / f"marcos_fpga_{device}.bit", "/tmp/marcos_fpga.bit")
+        session.put(extras / files["bit"], "/tmp/marcos_fpga.bit")
         session.check("cat /tmp/marcos_fpga.bit > /dev/xdevcfg; rm -f /tmp/marcos_fpga.bit", timeout=40)
-    log.info("Loaded MaRCoS bitstream %s onto %s (%s)", device, session.ip, host or "unknown image")
+    log.info("Loaded MaRCoS bitstream %s onto %s (%s)", files["bit"], session.ip, host or "unknown image")
     return True
 
 
@@ -262,8 +298,12 @@ def ensure_marcos_server(
     port: int = 11111,
     device: str = "rp-122",
     force: bool = False,
+    bitstream: str | None = None,
 ) -> dict[str, Any]:
-    """Idempotent: no-op if MaRCoS already answers on `port` unless `force`."""
+    """Idempotent: no-op if MaRCoS already answers on `port` unless `force`.
+
+    ``bitstream`` is "ext2" or "standard"; None uses Settings > FPGA bitstream.
+    """
     host = (ip or "").strip()
     result: dict[str, Any] = {
         "ok": False,
@@ -299,9 +339,10 @@ def ensure_marcos_server(
                 _log_marcos_running(host, result["detail"])
                 return result
 
+        image = bitstream if bitstream in BITSTREAMS else fpga_bitstream()
         with RpSession(host) as session:
             _sync_clock(session)
-            result["bitstream"] = _load_bitstream(session, device)
+            result["bitstream"] = _load_bitstream(session, device, image)
             compiled = False
             if not _remote_has_server(session):
                 compiled = _compile_server(session)
@@ -326,3 +367,67 @@ def ensure_marcos_server(
         return result
     finally:
         _lock.release()
+
+
+def marcos_board_targets(scanner_ip: str, port: int) -> dict[int, tuple[str, int]]:
+    """Board 0 at the Scanner IP, then every follower with an address in Settings > MaRCoS boards."""
+    targets = {0: ((scanner_ip or "").strip(), int(port))}
+    try:
+        from importlib import import_module
+
+        cfg = import_module("external.seq.adjustments_acq.config")
+        cfg.update()
+        for board_id, address in sorted(cfg.MARCOS_BOARD_ADDRESSES.items()):
+            if board_id != 0:
+                targets[board_id] = (str(address["ip"]).strip(), int(address["port"]))
+    except Exception as exc:
+        log.warning("Could not read the follower boards, starting board 0 only: %s", exc)
+    return targets
+
+
+def _stop_server_on(board_id: int, ip: str) -> None:
+    try:
+        with RpSession(ip, timeout=5) as session:
+            session.run("killall marcos_server >/dev/null 2>&1 || true", timeout=10)
+    except Exception as exc:
+        log.warning("Board %s (%s): could not stop marcos_server before board 0 reloads: %s", board_id, ip, exc)
+
+
+def start_marcos_boards(
+    targets: dict[int, tuple[str, int]],
+    device: str = "rp-122",
+    bitstream: str | None = None,
+) -> dict[str, Any]:
+    """Start MaRCoS button: load the FPGA image and restart marcos_server on every board.
+
+    Followers stop their server first, so nothing on them touches the FPGA while board 0,
+    whose clock they use with the ext2 image, is reloaded. Then board 0, then each follower,
+    the order that works by hand. If board 0 fails, the followers are not reloaded or restarted.
+    """
+    image = bitstream if bitstream in BITSTREAMS else fpga_bitstream()
+    ip0, port0 = targets.get(0, ("", 11111))
+    followers = {board_id: target for board_id, target in sorted(targets.items()) if board_id != 0}
+    if ip0 and ip0 not in {"0.0.0.0", "::", "127.0.0.1", "localhost"}:
+        for board_id, (ip, _port) in followers.items():
+            _stop_server_on(board_id, ip)
+    boards = []
+    first = ensure_marcos_server(ip0, port=port0, device=device, force=True, bitstream=image)
+    boards.append({"board": 0, **first})
+    if first["ok"]:
+        for board_id, (ip, port) in followers.items():
+            boards.append({"board": board_id, **ensure_marcos_server(ip, port=port, device=device, force=True, bitstream=image)})
+    name = bitstream_files(device, image)["bit"]
+    lines = [f"Board {b['board']} ({b['ip'] or 'no address'}): {b['detail'] or ('started' if b['ok'] else 'failed')}"
+             for b in boards]
+    if not first["ok"] and followers:
+        lines.append("The followers' marcos_server was stopped and not restarted, because they need "
+                     "board 0 running first. Press Start MaRCoS again once board 0 works.")
+    return {
+        "ok": all(b["ok"] for b in boards),
+        "started": any(b["started"] for b in boards),
+        "compiled": any(b["compiled"] for b in boards),
+        "bitstream": all(b["bitstream"] for b in boards),
+        "detail": f"{name}: " + " · ".join(lines),
+        "ip": ip0,
+        "boards": boards,
+    }

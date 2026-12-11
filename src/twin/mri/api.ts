@@ -688,6 +688,8 @@ export async function pingDevice(target?: { ip: string; port?: number }): Promis
   );
 }
 
+export type FpgaBitstream = "ext2" | "standard";
+
 export type MarcosStartResult = {
   ok: boolean;
   started?: boolean;
@@ -1000,6 +1002,8 @@ export type AcqConfig = {
     initialize_gpa?: boolean;
     /** Scans also record the receivers marked EMI, during their ADC windows. Absent from older consoles. */
     record_emi_during_scans?: boolean;
+    /** FPGA image Start MaRCoS loads on every board: Patrick's ext2 (default) or the standard rp-122. */
+    fpga_bitstream?: FpgaBitstream;
     /** Absent from consoles older than the board settings. */
     boards?: MarcosBoard[];
   };
